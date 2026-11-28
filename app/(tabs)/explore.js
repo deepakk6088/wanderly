@@ -14,47 +14,10 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { useSavedDestinations } from "../../context/SavedDestinationsContext";
-
-const destinations = [
-  {
-    name: "Manali",
-    country: "Himachal Pradesh, India",
-    type: "National",
-    category: "Mountains",
-    image: "https://images.unsplash.com/photo-1626621341517-bbf3d9990a23?w=1200",
-    tag: "MOUNTAINS",
-    description: "Discover snowy peaks and beautiful valleys.",
-  },
-  {
-    name: "Goa",
-    country: "India",
-    type: "National",
-    category: "Beaches",
-    image: "https://images.unsplash.com/photo-1512343879784-a960bf40e7f2?w=1200",
-    tag: "BEACH ESCAPE",
-    description: "Sunsets, beaches and unforgettable moments.",
-  },
-  {
-    name: "Bali",
-    country: "Indonesia",
-    type: "International",
-    category: "Beaches",
-    image: "https://images.unsplash.com/photo-1537996194471-e657df975ab4?w=1200",
-    tag: "TROPICAL",
-    description: "Experience tropical beauty and island life.",
-  },
-  {
-    name: "Swiss Alps",
-    country: "Switzerland",
-    type: "International",
-    category: "Mountains",
-    image: "https://images.unsplash.com/photo-1531366936337-7c912a4589a7?w=1200",
-    tag: "ADVENTURE",
-    description: "Explore breathtaking mountain landscapes.",
-  },
-];
-
-const categories = ["All", "Mountains", "Beaches"];
+import {
+  destinations,
+  categories,
+} from "../../constants/destinations";
 
 export default function ExploreScreen() {
   const router = useRouter();
@@ -68,11 +31,16 @@ export default function ExploreScreen() {
   const [activeCategory, setActiveCategory] = useState("All");
   const [search, setSearch] = useState("");
   const [activeSlide, setActiveSlide] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
 
   const sliderRef = useRef(null);
 
-  const featuredDestinations = useMemo(
-    () => destinations.filter((destination) => destination.type === travelType),
+  // The slider now includes ALL 50 destinations for the selected type.
+  const sliderDestinations = useMemo(
+    () =>
+      destinations.filter(
+        (destination) => destination.type === travelType
+      ),
     [travelType]
   );
 
@@ -81,6 +49,7 @@ export default function ExploreScreen() {
 
     return destinations.filter((destination) => {
       const matchesType = destination.type === travelType;
+
       const matchesCategory =
         activeCategory === "All" ||
         destination.category === activeCategory;
@@ -107,19 +76,24 @@ export default function ExploreScreen() {
     });
   };
 
-  // Reset the slider when the travel type changes.
+  // Reset the slider when National / International changes.
   useEffect(() => {
     setActiveSlide(0);
-    sliderRef.current?.scrollTo({ x: 0, animated: false });
+    setIsDragging(false);
+
+    sliderRef.current?.scrollTo({
+      x: 0,
+      animated: false,
+    });
   }, [travelType]);
 
-  // Automatically move to the next banner every 3.5 seconds.
+  // Automatically move through all destinations, not just featured ones.
   useEffect(() => {
-    if (featuredDestinations.length <= 1) return;
+    if (sliderDestinations.length <= 1 || isDragging) return;
 
     const interval = setInterval(() => {
       setActiveSlide((current) => {
-        const next = (current + 1) % featuredDestinations.length;
+        const next = (current + 1) % sliderDestinations.length;
 
         sliderRef.current?.scrollTo({
           x: next * sliderWidth,
@@ -128,19 +102,34 @@ export default function ExploreScreen() {
 
         return next;
       });
-    }, 3500);
+    }, 4000);
 
     return () => clearInterval(interval);
-  }, [featuredDestinations.length, sliderWidth]);
+  }, [sliderDestinations.length, sliderWidth, isDragging]);
 
   const handleSlideChange = (event) => {
     const offsetX = event.nativeEvent.contentOffset.x;
     const index = Math.round(offsetX / sliderWidth);
 
-    if (index >= 0 && index < featuredDestinations.length) {
+    if (index >= 0 && index < sliderDestinations.length) {
       setActiveSlide(index);
     }
+
+    setIsDragging(false);
   };
+
+  const goToSlide = (index) => {
+    setActiveSlide(index);
+    sliderRef.current?.scrollTo({
+      x: index * sliderWidth,
+      animated: true,
+    });
+  };
+
+  const progress =
+    sliderDestinations.length > 0
+      ? ((activeSlide + 1) / sliderDestinations.length) * 100
+      : 0;
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -154,7 +143,9 @@ export default function ExploreScreen() {
         <View style={styles.header}>
           <View>
             <Text style={styles.brand}>wanderly.</Text>
-            <Text style={styles.headerSubtitle}>YOUR NEXT JOURNEY STARTS HERE</Text>
+            <Text style={styles.headerSubtitle}>
+              YOUR NEXT JOURNEY STARTS HERE
+            </Text>
           </View>
 
           <Pressable
@@ -184,7 +175,7 @@ export default function ExploreScreen() {
           )}
         </View>
 
-        {/* Travel type */}
+        {/* National / International selector */}
         <View style={styles.travelTypeContainer}>
           {["National", "International"].map((type) => (
             <Pressable
@@ -204,23 +195,25 @@ export default function ExploreScreen() {
                   travelType === type && styles.travelTypeTextActive,
                 ]}
               >
-                {type === "National" ? "🇮🇳  " : "🌍  "}
+                {type === "National" ? "" : ""}
                 {type}
               </Text>
             </Pressable>
           ))}
         </View>
 
-        {/* Featured slider */}
+        {/* Dynamic destination slider */}
         <View style={styles.sectionHeader}>
           <View>
-            <Text style={styles.sectionEyebrow}>HANDPICKED FOR YOU</Text>
-            <Text style={styles.sectionTitle}>Trending escapes</Text>
+            <Text style={styles.sectionEyebrow}>EXPLORE SOMEWHERE NEW</Text>
+            <Text style={styles.sectionTitle}>Discover destinations</Text>
           </View>
 
           <Text style={styles.slideCounter}>
-            {String(activeSlide + 1).padStart(2, "0")} /{" "}
-            {String(featuredDestinations.length).padStart(2, "0")}
+            {String(
+              sliderDestinations.length ? activeSlide + 1 : 0
+            ).padStart(2, "0")}{" "}
+            / {String(sliderDestinations.length).padStart(2, "0")}
           </Text>
         </View>
 
@@ -232,10 +225,11 @@ export default function ExploreScreen() {
           snapToInterval={sliderWidth}
           snapToAlignment="start"
           showsHorizontalScrollIndicator={false}
+          onScrollBeginDrag={() => setIsDragging(true)}
           onMomentumScrollEnd={handleSlideChange}
           style={styles.slider}
         >
-          {featuredDestinations.map((destination) => (
+          {sliderDestinations.map((destination) => (
             <Pressable
               key={destination.name}
               style={[styles.slide, { width: sliderWidth }]}
@@ -257,15 +251,19 @@ export default function ExploreScreen() {
                     <Text style={styles.slideLocation}>
                       {destination.country.toUpperCase()}
                     </Text>
+
                     <Text style={styles.slideTitle}>
                       {destination.name}.
                     </Text>
+
                     <Text style={styles.slideDescription}>
                       {destination.description}
                     </Text>
 
                     <View style={styles.discoverRow}>
-                      <Text style={styles.discoverText}>Explore destination</Text>
+                      <Text style={styles.discoverText}>
+                        Explore destination
+                      </Text>
                       <Text style={styles.discoverArrow}>→</Text>
                     </View>
                   </View>
@@ -274,28 +272,6 @@ export default function ExploreScreen() {
             </Pressable>
           ))}
         </ScrollView>
-
-        {/* Slider pagination */}
-        <View style={styles.pagination}>
-          {featuredDestinations.map((destination, index) => (
-            <Pressable
-              key={destination.name}
-              onPress={() => {
-                setActiveSlide(index);
-                sliderRef.current?.scrollTo({
-                  x: index * sliderWidth,
-                  animated: true,
-                });
-              }}
-              style={[
-                styles.paginationDot,
-                activeSlide === index && styles.paginationDotActive,
-              ]}
-            />
-          ))}
-        </View>
-
-        {/* Categories */}
         <View style={styles.sectionHeader}>
           <View>
             <Text style={styles.sectionEyebrow}>FIND YOUR VIBE</Text>
@@ -324,22 +300,32 @@ export default function ExploreScreen() {
                 ]}
               >
                 {category === "Mountains"
-                  ? "🏔  "
+                  ? ""
                   : category === "Beaches"
-                  ? "🏖  "
-                  : "✦  "}
+                  ? ""
+                  : category === "Nature"
+                  ? ""
+                  : category === "Culture"
+                  ? ""
+                  : category === "Adventure"
+                  ? ""
+                  : ""}
                 {category}
               </Text>
             </Pressable>
           ))}
         </ScrollView>
 
-        {/* Destination cards */}
+        {/* Destination list */}
         <View style={styles.sectionHeader}>
           <View>
             <Text style={styles.sectionEyebrow}>DISCOVER SOMETHING NEW</Text>
             <Text style={styles.sectionTitle}>Popular destinations</Text>
           </View>
+
+          <Text style={styles.resultCount}>
+            {filteredDestinations.length} places
+          </Text>
         </View>
 
         <View style={styles.destinationGrid}>
@@ -383,10 +369,17 @@ export default function ExploreScreen() {
                 </ImageBackground>
 
                 <View style={styles.destinationInfo}>
-                  <Text style={styles.destinationName}>
+                  <Text
+                    style={styles.destinationName}
+                    numberOfLines={1}
+                  >
                     {destination.name}
                   </Text>
-                  <Text style={styles.destinationCountry}>
+
+                  <Text
+                    style={styles.destinationCountry}
+                    numberOfLines={1}
+                  >
                     {destination.country}
                   </Text>
                 </View>
@@ -395,6 +388,7 @@ export default function ExploreScreen() {
           })}
         </View>
 
+        {/* Empty state */}
         {filteredDestinations.length === 0 && (
           <View style={styles.emptyState}>
             <Text style={styles.emptyEmoji}>🧭</Text>
@@ -534,6 +528,11 @@ const styles = StyleSheet.create({
     color: "#99968E",
     marginBottom: 4,
   },
+  resultCount: {
+    fontSize: 11,
+    color: "#89877E",
+    marginBottom: 4,
+  },
   slider: {
     marginHorizontal: -22,
   },
@@ -598,22 +597,25 @@ const styles = StyleSheet.create({
     fontSize: 17,
     marginLeft: 8,
   },
-  pagination: {
-    flexDirection: "row",
-    justifyContent: "center",
-    alignItems: "center",
+  sliderProgressContainer: {
     marginTop: 13,
-    gap: 7,
   },
-  paginationDot: {
-    width: 7,
-    height: 7,
+  sliderProgressTrack: {
+    height: 4,
+    backgroundColor: "#E3E2DA",
     borderRadius: 5,
-    backgroundColor: "#D5D5CC",
+    overflow: "hidden",
   },
-  paginationDotActive: {
-    width: 23,
+  sliderProgressFill: {
+    height: 4,
     backgroundColor: "#304B3B",
+    borderRadius: 5,
+  },
+  sliderProgressLabel: {
+    textAlign: "center",
+    fontSize: 10,
+    color: "#99968E",
+    marginTop: 8,
   },
   categoryList: {
     gap: 9,
