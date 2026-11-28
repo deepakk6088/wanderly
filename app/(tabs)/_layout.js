@@ -30,11 +30,7 @@ export default function TabLayout() {
           fontWeight: "600",
         },
         tabBarIcon: ({ color, size }) => (
-          <Ionicons
-            name={tabIcons[route.name]}
-            size={size}
-            color={color}
-          />
+          <Ionicons name={tabIcons[route.name]} size={size} color={color} />
         ),
       })}
     >
