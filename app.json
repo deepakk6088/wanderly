@@ -9,8 +9,9 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "plugins": [
-      "expo-router"
-    ],
+  "expo-router",
+  "expo-notifications"
+],
     "ios": {
       "supportsTablet": true
     },

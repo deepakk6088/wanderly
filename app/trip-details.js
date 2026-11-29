@@ -16,6 +16,7 @@ import {
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import { scheduleTripNotifications } from "../utils/tripNotifications";
 
 const STORAGE_KEY = "@wanderly/trips";
 
@@ -139,12 +140,21 @@ export default function TripDetailsScreen() {
       const stored = await AsyncStorage.getItem(STORAGE_KEY);
       const trips = stored ? JSON.parse(stored) : [];
 
+      // Reschedule trip and activity reminders.
+      const scheduledTrip = await scheduleTripNotifications(updatedTrip);
+
       const updatedTrips = trips.map((item) =>
-        String(item.id) === String(updatedTrip.id) ? updatedTrip : item
+        String(item.id) === String(scheduledTrip.id)
+          ? scheduledTrip
+          : item
       );
 
-      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(updatedTrips));
-      setTrip(updatedTrip);
+      await AsyncStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify(updatedTrips)
+      );
+
+      setTrip(scheduledTrip);
       return true;
     } catch (error) {
       console.error("Error saving itinerary:", error);
@@ -189,7 +199,7 @@ export default function TripDetailsScreen() {
       title: title.trim(),
       location: location.trim(),
       time: time.trim(),
-      notes: notes.trim(),
+    notes: notes.trim(),
     };
 
     let activities = trip?.activities || [];
@@ -269,7 +279,6 @@ export default function TripDetailsScreen() {
     <SafeAreaView style={styles.container}>
       <StatusBar barStyle="dark-content" />
 
-      {/* Header */}
       <View style={styles.header}>
         <TouchableOpacity style={styles.backButton} onPress={() => router.back()}>
           <Ionicons name="arrow-back" size={22} color={COLORS.primary} />
@@ -284,7 +293,6 @@ export default function TripDetailsScreen() {
       </View>
 
       <ScrollView showsVerticalScrollIndicator={false}>
-        {/* Trip overview */}
         <View style={styles.tripBanner}>
           <View style={styles.tripBannerIcon}>
             <Ionicons name="airplane" size={25} color={COLORS.primary} />
@@ -299,7 +307,6 @@ export default function TripDetailsScreen() {
           </View>
         </View>
 
-        {/* Day selector */}
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>Your travel days</Text>
           <Text style={styles.dayCount}>
@@ -363,7 +370,6 @@ export default function TripDetailsScreen() {
           </View>
         )}
 
-        {/* Day timeline */}
         {selectedDate && (
           <View style={styles.timelineSection}>
             <View style={styles.timelineHeader}>
@@ -490,7 +496,6 @@ export default function TripDetailsScreen() {
         <View style={styles.bottomSpace} />
       </ScrollView>
 
-      {/* Add/Edit activity modal */}
       <Modal
         visible={modalVisible}
         transparent

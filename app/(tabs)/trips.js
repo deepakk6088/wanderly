@@ -1,3 +1,4 @@
+
 import React, { useEffect, useState } from "react";
 import { useRouter } from "expo-router";
 import {
@@ -15,6 +16,10 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import {
+  scheduleTripNotifications,
+  cancelTripNotifications,
+} from "../../utils/tripNotifications";
 
 const STORAGE_KEY = "@wanderly/trips";
 
@@ -65,6 +70,7 @@ function getTripStatus(trip) {
 
 export default function TripsScreen() {
   const router = useRouter();
+
   const [trips, setTrips] = useState([]);
   const [loaded, setLoaded] = useState(false);
   const [showForm, setShowForm] = useState(false);
@@ -76,13 +82,20 @@ export default function TripsScreen() {
     const loadTrips = async () => {
       try {
         const stored = await AsyncStorage.getItem(STORAGE_KEY);
+
         if (stored) {
           const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed)) setTrips(parsed);
+
+          if (Array.isArray(parsed)) {
+            setTrips(parsed);
+          }
         }
       } catch (error) {
         console.error("Could not load trips:", error);
-        Alert.alert("Unable to load trips", "Please restart the app and try again.");
+        Alert.alert(
+          "Unable to load trips",
+          "Please restart the app and try again."
+        );
       } finally {
         setLoaded(true);
       }
@@ -94,10 +107,12 @@ export default function TripsScreen() {
   useEffect(() => {
     if (!loaded) return;
 
-    AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(trips)).catch((error) => {
-      console.error("Could not save trips:", error);
-      Alert.alert("Save failed", "Your trip changes could not be saved.");
-    });
+    AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(trips)).catch(
+      (error) => {
+        console.error("Could not save trips:", error);
+        Alert.alert("Save failed", "Your trip changes could not be saved.");
+      }
+    );
   }, [trips, loaded]);
 
   const updateField = (key, value) => {
@@ -127,7 +142,7 @@ export default function TripsScreen() {
     setForm(emptyForm);
   };
 
-  const saveTrip = () => {
+  const saveTrip = async () => {
     const destination = form.destination.trim();
     const startDate = form.startDate.trim();
     const endDate = form.endDate.trim();
@@ -143,7 +158,6 @@ export default function TripsScreen() {
       return;
     }
 
-    // YYYY-MM-DD dates can be compared directly.
     if (endDate < startDate) {
       Alert.alert(
         "Invalid date range",
@@ -157,29 +171,58 @@ export default function TripsScreen() {
       return;
     }
 
-    if (editingId) {
-      setTrips((current) =>
-        current.map((trip) =>
-          trip.id === editingId
-            ? { ...trip, destination, startDate, endDate, travellers }
-            : trip
-        )
-      );
-    } else {
-      setTrips((current) => [
-        {
+    try {
+      let tripToSave;
+
+      if (editingId) {
+        const existingTrip = trips.find(
+          (trip) => String(trip.id) === String(editingId)
+        );
+
+        if (!existingTrip) {
+          Alert.alert("Error", "The trip could not be found.");
+          return;
+        }
+
+        tripToSave = {
+          ...existingTrip,
+          destination,
+          startDate,
+          endDate,
+          travellers,
+        };
+      } else {
+        tripToSave = {
           id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
           destination,
           startDate,
           endDate,
           travellers,
           createdAt: new Date().toISOString(),
-        },
-        ...current,
-      ]);
-    }
+          activities: [],
+        };
+      }
 
-    closeForm();
+      // Schedule or reschedule trip and activity notifications.
+      const scheduledTrip = await scheduleTripNotifications(tripToSave);
+
+      if (editingId) {
+        setTrips((current) =>
+          current.map((trip) =>
+            String(trip.id) === String(editingId)
+              ? scheduledTrip
+              : trip
+          )
+        );
+      } else {
+        setTrips((current) => [scheduledTrip, ...current]);
+      }
+
+      closeForm();
+    } catch (error) {
+      console.error("Trip save error:", error);
+      Alert.alert("Error", "Unable to save your trip.");
+    }
   };
 
   const deleteTrip = (id) => {
@@ -188,8 +231,23 @@ export default function TripsScreen() {
       {
         text: "Delete",
         style: "destructive",
-        onPress: () =>
-          setTrips((current) => current.filter((trip) => trip.id !== id)),
+        onPress: async () => {
+          try {
+            const tripToDelete = trips.find(
+              (trip) => String(trip.id) === String(id)
+            );
+
+            // Cancel scheduled notifications for the deleted trip.
+            await cancelTripNotifications(tripToDelete);
+
+            setTrips((current) =>
+              current.filter((trip) => String(trip.id) !== String(id))
+            );
+          } catch (error) {
+            console.error("Trip deletion error:", error);
+            Alert.alert("Error", "Unable to delete this trip.");
+          }
+        },
       },
     ]);
   };
@@ -221,48 +279,60 @@ export default function TripsScreen() {
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={styles.container}
         >
+          {/* Header */}
           <View style={styles.header}>
             <View>
               <Text style={styles.brand}>wanderly.</Text>
-              <Text style={styles.headerSubtitle}>YOUR JOURNEY, YOUR STORY</Text>
+              <Text style={styles.headerSubtitle}>
+                YOUR JOURNEY, YOUR STORY
+              </Text>
             </View>
+
             <View style={styles.headerIcon}>
               <Ionicons name="airplane-outline" size={23} color="#304B3B" />
             </View>
           </View>
 
+          {/* Introduction */}
           <View style={styles.intro}>
             <Text style={styles.eyebrow}>TRAVEL YOUR WAY</Text>
+
             <Text style={styles.heading}>
               Your journeys{"\n"}
               <Text style={styles.headingAccent}>start here.</Text>
             </Text>
+
             <Text style={styles.description}>
               Plan your next escape and keep every adventure organised in one place.
             </Text>
           </View>
 
+          {/* Statistics */}
           <View style={styles.statsRow}>
             <View style={styles.statCard}>
               <Text style={styles.statNumber}>{trips.length}</Text>
               <Text style={styles.statLabel}>TOTAL TRIPS</Text>
             </View>
+
             <View style={styles.statCard}>
               <Text style={styles.statNumber}>{upcomingCount}</Text>
               <Text style={styles.statLabel}>UPCOMING</Text>
             </View>
+
             <View style={styles.statCard}>
               <Text style={styles.statNumber}>{completedCount}</Text>
               <Text style={styles.statLabel}>COMPLETED</Text>
             </View>
           </View>
 
+          {/* Create trip */}
           <Pressable style={styles.createButton} onPress={openCreateForm}>
             <Ionicons name="add-circle-outline" size={21} color="#FFFFFF" />
             <Text style={styles.createButtonText}>Create a new trip</Text>
             <Ionicons name="arrow-forward" size={18} color="#FFFFFF" />
           </Pressable>
 
+          {/* Trip form */}
           {showForm && (
             <View style={styles.formCard}>
               <View style={styles.formHeader}>
@@ -270,16 +340,19 @@ export default function TripsScreen() {
                   <Text style={styles.formEyebrow}>
                     {editingId ? "UPDATE YOUR PLANS" : "LET'S GET PLANNING"}
                   </Text>
+
                   <Text style={styles.formTitle}>
                     {editingId ? "Edit trip" : "New adventure"}
                   </Text>
                 </View>
+
                 <Pressable onPress={closeForm} style={styles.closeButton}>
                   <Ionicons name="close" size={21} color="#304B3B" />
                 </Pressable>
               </View>
 
               <Text style={styles.inputLabel}>DESTINATION</Text>
+
               <TextInput
                 style={styles.input}
                 placeholder="e.g. Manali, Goa, Bali..."
@@ -289,6 +362,7 @@ export default function TripsScreen() {
               />
 
               <Text style={styles.inputLabel}>START DATE</Text>
+
               <TextInput
                 style={styles.input}
                 placeholder="YYYY-MM-DD"
@@ -299,6 +373,7 @@ export default function TripsScreen() {
               />
 
               <Text style={styles.inputLabel}>END DATE</Text>
+
               <TextInput
                 style={styles.input}
                 placeholder="YYYY-MM-DD"
@@ -309,6 +384,7 @@ export default function TripsScreen() {
               />
 
               <Text style={styles.inputLabel}>NUMBER OF TRAVELLERS</Text>
+
               <View style={styles.travellerRow}>
                 <Pressable
                   style={styles.stepButton}
@@ -351,14 +427,17 @@ export default function TripsScreen() {
             </View>
           )}
 
+          {/* Trips section */}
           <View style={styles.sectionHeader}>
             <View>
               <Text style={styles.sectionEyebrow}>YOUR TRAVEL PLANS</Text>
               <Text style={styles.sectionTitle}>My trips</Text>
             </View>
+
             <Text style={styles.tripCount}>{trips.length} SAVED</Text>
           </View>
 
+          {/* Filters */}
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -385,6 +464,7 @@ export default function TripsScreen() {
             ))}
           </ScrollView>
 
+          {/* Loading and empty states */}
           {!loaded ? (
             <Text style={styles.loadingText}>Loading your trips...</Text>
           ) : filteredTrips.length === 0 ? (
@@ -392,16 +472,19 @@ export default function TripsScreen() {
               <View style={styles.emptyIcon}>
                 <Ionicons name="map-outline" size={34} color="#304B3B" />
               </View>
+
               <Text style={styles.emptyTitle}>
                 {trips.length === 0
                   ? "Your next adventure awaits"
                   : "No trips in this category"}
               </Text>
+
               <Text style={styles.emptyDescription}>
                 {trips.length === 0
                   ? "Create your first trip and start turning travel ideas into plans."
                   : "Try another filter to see your other trips."}
               </Text>
+
               {trips.length === 0 && (
                 <Pressable
                   style={styles.emptyCreateButton}
@@ -418,6 +501,7 @@ export default function TripsScreen() {
 
                 return (
                   <View key={trip.id} style={styles.tripCard}>
+                    {/* Trip card header */}
                     <View style={styles.tripCardTop}>
                       <View style={styles.tripIcon}>
                         <Ionicons
@@ -426,14 +510,18 @@ export default function TripsScreen() {
                           color="#304B3B"
                         />
                       </View>
+
                       <View style={styles.tripHeading}>
                         <Text style={styles.tripDestination}>
                           {trip.destination}
                         </Text>
+
                         <Text style={styles.tripDates}>
-                          {formatDate(trip.startDate)} – {formatDate(trip.endDate)}
+                          {formatDate(trip.startDate)} –{" "}
+                          {formatDate(trip.endDate)}
                         </Text>
                       </View>
+
                       <View
                         style={[
                           styles.statusBadge,
@@ -460,9 +548,11 @@ export default function TripsScreen() {
                         size={17}
                         color="#304B3B"
                       />
+
                       <Text style={styles.viewTripButtonText}>
                         Plan itinerary
                       </Text>
+
                       <Ionicons
                         name="arrow-forward"
                         size={16}
@@ -472,6 +562,7 @@ export default function TripsScreen() {
 
                     <View style={styles.tripDivider} />
 
+                    {/* Trip footer */}
                     <View style={styles.tripFooter}>
                       <View style={styles.travellerInfo}>
                         <Ionicons
@@ -479,6 +570,7 @@ export default function TripsScreen() {
                           size={17}
                           color="#85847B"
                         />
+
                         <Text style={styles.travellerInfoText}>
                           {trip.travellers}{" "}
                           {trip.travellers === 1
@@ -497,6 +589,7 @@ export default function TripsScreen() {
                             size={19}
                             color="#304B3B"
                           />
+
                           <Text style={styles.actionText}>Edit</Text>
                         </Pressable>
 
@@ -509,6 +602,7 @@ export default function TripsScreen() {
                             size={18}
                             color="#B65C53"
                           />
+
                           <Text style={styles.deleteText}>Delete</Text>
                         </Pressable>
                       </View>
@@ -519,10 +613,15 @@ export default function TripsScreen() {
             </View>
           )}
 
+          {/* Bottom message */}
           <View style={styles.bottomMessage}>
             <Ionicons name="compass-outline" size={22} color="#304B3B" />
+
             <View style={{ flex: 1 }}>
-              <Text style={styles.bottomTitle}>Collect moments, not things.</Text>
+              <Text style={styles.bottomTitle}>
+                Collect moments, not things.
+              </Text>
+
               <Text style={styles.bottomText}>
                 Every great journey begins with a plan.
               </Text>
@@ -537,6 +636,7 @@ export default function TripsScreen() {
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: "#F8F7F3" },
   container: { paddingHorizontal: 22, paddingTop: 12, paddingBottom: 35 },
+
   header: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -562,6 +662,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+
   intro: { marginTop: 34, marginBottom: 22 },
   eyebrow: {
     fontSize: 10,
@@ -585,6 +686,7 @@ const styles = StyleSheet.create({
     color: "#77776F",
     maxWidth: 310,
   },
+
   statsRow: { flexDirection: "row", gap: 10, marginBottom: 18 },
   statCard: {
     flex: 1,
@@ -603,6 +705,7 @@ const styles = StyleSheet.create({
     color: "#99968E",
     marginTop: 5,
   },
+
   createButton: {
     backgroundColor: "#304B3B",
     borderRadius: 14,
@@ -618,6 +721,7 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     flex: 1,
   },
+
   formCard: {
     backgroundColor: "#FFFFFF",
     borderRadius: 17,
@@ -652,6 +756,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+
   inputLabel: {
     fontSize: 9,
     fontWeight: "700",
@@ -670,6 +775,7 @@ const styles = StyleSheet.create({
     color: "#253D32",
     backgroundColor: "#FBFAF7",
   },
+
   travellerRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -692,6 +798,7 @@ const styles = StyleSheet.create({
     color: "#304B3B",
   },
   dateHint: { fontSize: 10, color: "#99968E", marginTop: 12 },
+
   saveButton: {
     backgroundColor: "#304B3B",
     borderRadius: 11,
@@ -700,6 +807,7 @@ const styles = StyleSheet.create({
     marginTop: 20,
   },
   saveButtonText: { color: "#FFFFFF", fontSize: 14, fontWeight: "700" },
+
   sectionHeader: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -727,6 +835,7 @@ const styles = StyleSheet.create({
     color: "#99968E",
     marginBottom: 5,
   },
+
   filterList: { gap: 9, paddingBottom: 3 },
   filterButton: {
     paddingHorizontal: 16,
@@ -739,7 +848,9 @@ const styles = StyleSheet.create({
   filterActive: { backgroundColor: "#304B3B", borderColor: "#304B3B" },
   filterText: { fontSize: 11, fontWeight: "600", color: "#77776F" },
   filterTextActive: { color: "#FFFFFF" },
+
   loadingText: { textAlign: "center", paddingVertical: 35, color: "#85847B" },
+
   emptyState: {
     alignItems: "center",
     paddingVertical: 38,
@@ -775,6 +886,7 @@ const styles = StyleSheet.create({
     marginTop: 19,
   },
   emptyCreateText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
+
   tripList: { marginTop: 16, gap: 13 },
   tripCard: {
     backgroundColor: "#FFFFFF",
@@ -795,6 +907,7 @@ const styles = StyleSheet.create({
   tripHeading: { flex: 1 },
   tripDestination: { fontSize: 16, fontWeight: "700", color: "#253D32" },
   tripDates: { fontSize: 10, color: "#85847B", marginTop: 5 },
+
   statusBadge: {
     backgroundColor: "#F3EBDD",
     paddingHorizontal: 9,
@@ -805,7 +918,6 @@ const styles = StyleSheet.create({
   ongoingBadge: { backgroundColor: "#E4EEE7" },
   statusText: { fontSize: 9, fontWeight: "700", color: "#536B52" },
 
-  // Plan itinerary button
   viewTripButton: {
     flexDirection: "row",
     alignItems: "center",
@@ -824,6 +936,7 @@ const styles = StyleSheet.create({
   },
 
   tripDivider: { height: 1, backgroundColor: "#ECEAE3", marginVertical: 14 },
+
   tripFooter: {
     flexDirection: "row",
     alignItems: "center",
@@ -835,6 +948,7 @@ const styles = StyleSheet.create({
   actionButton: { flexDirection: "row", alignItems: "center", gap: 5 },
   actionText: { fontSize: 11, fontWeight: "600", color: "#304B3B" },
   deleteText: { fontSize: 11, fontWeight: "600", color: "#B65C53" },
+
   bottomMessage: {
     backgroundColor: "#E9EAE1",
     borderRadius: 15,
