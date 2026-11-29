@@ -1,4 +1,3 @@
-
 {
   "expo": {
     "name": "wanderly",
@@ -6,25 +5,38 @@
     "scheme": "wanderly",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "plugins": [
-  "expo-router",
-  "expo-notifications"
-],
+      "expo-router",
+      "expo-notifications"
+    ],
     "ios": {
-      "supportsTablet": true
-    },
-    "android": {
-      "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
+      "supportsTablet": true,
+      "bundleIdentifier": "com.deepakk6088.wanderly",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
       }
     },
-    "web": {
-      "favicon": "./assets/favicon.png"
+    "android": {
+      "package": "com.deepakk6088.wanderly"
+    },
+    "web": {},
+    "extra": {
+      "eas": {
+        "build": {
+          "experimental": {
+            "ios": {
+              "appExtensions": []
+            }
+          }
+        },
+        "projectId": "1a87a33a-48dc-409f-8b5b-328423c7ce5e"
+      },
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      }
     }
   }
 }
