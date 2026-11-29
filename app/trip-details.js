@@ -1,5 +1,4 @@
-
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -41,10 +40,8 @@ const getDateKey = (date) => {
 
 const parseLocalDate = (value) => {
   if (!value) return null;
-
   const dateString = String(value).split("T")[0];
   const parts = dateString.split("-");
-
   if (parts.length !== 3) return null;
 
   const date = new Date(
@@ -52,7 +49,6 @@ const parseLocalDate = (value) => {
     Number(parts[1]) - 1,
     Number(parts[2])
   );
-
   if (Number.isNaN(date.getTime())) return null;
   return date;
 };
@@ -76,7 +72,6 @@ const formatShortDate = (date) =>
 const createDays = (start, end) => {
   const startDate = parseLocalDate(start);
   const endDate = parseLocalDate(end);
-
   if (!startDate || !endDate || endDate < startDate) return [];
 
   const days = [];
@@ -105,6 +100,12 @@ export default function TripDetailsScreen() {
   const [time, setTime] = useState("");
   const [notes, setNotes] = useState("");
 
+  const [saving, setSaving] = useState(false);
+  const [deletingActivityId, setDeletingActivityId] = useState(null);
+
+  const saveLock = useRef(false);
+  const deleteLock = useRef(false);
+
   const days = useMemo(
     () => createDays(trip?.startDate, trip?.endDate),
     [trip?.startDate, trip?.endDate]
@@ -119,29 +120,47 @@ export default function TripDetailsScreen() {
 
   const loadTrip = async () => {
     try {
+      setLoading(true);
       const stored = await AsyncStorage.getItem(STORAGE_KEY);
       const trips = stored ? JSON.parse(stored) : [];
-
       const foundTrip = trips.find(
         (item) => String(item.id) === String(tripId)
       );
-
       setTrip(foundTrip || null);
     } catch (error) {
       console.error("Error loading trip:", error);
-      Alert.alert("Error", "Unable to load this trip.");
+      Alert.alert(
+        "Loading failed",
+        "Unable to load this trip. Please try again."
+      );
     } finally {
       setLoading(false);
     }
   };
 
   const saveTrip = async (updatedTrip) => {
+    if (saveLock.current) return false;
+
+    saveLock.current = true;
+    setSaving(true);
+
     try {
       const stored = await AsyncStorage.getItem(STORAGE_KEY);
       const trips = stored ? JSON.parse(stored) : [];
 
-      // Reschedule trip and activity reminders.
-      const scheduledTrip = await scheduleTripNotifications(updatedTrip);
+      // Reschedule the notifications before committing changes.
+      let scheduledTrip;
+
+      try {
+        scheduledTrip = await scheduleTripNotifications(updatedTrip);
+      } catch (notificationError) {
+        console.warn("Notification scheduling failed:", notificationError);
+        Alert.alert(
+          "Reminder update unavailable",
+          "Your itinerary will be saved, but reminders may not have been updated."
+        );
+        scheduledTrip = updatedTrip;
+      }
 
       const updatedTrips = trips.map((item) =>
         String(item.id) === String(scheduledTrip.id)
@@ -158,8 +177,14 @@ export default function TripDetailsScreen() {
       return true;
     } catch (error) {
       console.error("Error saving itinerary:", error);
-      Alert.alert("Error", "Your itinerary could not be saved.");
+      Alert.alert(
+        "Save failed",
+        "Your activity could not be saved. Your previous itinerary is unchanged."
+      );
       return false;
+    } finally {
+      saveLock.current = false;
+      setSaving(false);
     }
   };
 
@@ -172,11 +197,13 @@ export default function TripDetailsScreen() {
   };
 
   const openAddModal = () => {
+    if (saving) return;
     resetForm();
     setModalVisible(true);
   };
 
   const openEditModal = (activity) => {
+    if (saving) return;
     setEditingActivity(activity);
     setTitle(activity.title || "");
     setLocation(activity.location || "");
@@ -185,13 +212,21 @@ export default function TripDetailsScreen() {
     setModalVisible(true);
   };
 
+  const closeModal = () => {
+    if (saving) return;
+    setModalVisible(false);
+    resetForm();
+  };
+
   const handleSaveActivity = async () => {
+    if (saveLock.current) return;
+
     if (!title.trim()) {
       Alert.alert("Activity name required", "Enter a name for your activity.");
       return;
     }
 
-    if (!selectedDateKey) return;
+    if (!selectedDateKey || !trip) return;
 
     const activity = {
       id: editingActivity?.id || `${Date.now()}`,
@@ -199,30 +234,34 @@ export default function TripDetailsScreen() {
       title: title.trim(),
       location: location.trim(),
       time: time.trim(),
-    notes: notes.trim(),
+      notes: notes.trim(),
     };
 
-    let activities = trip?.activities || [];
+    const activities = editingActivity
+      ? (trip.activities || []).map((item) =>
+          String(item.id) === String(editingActivity.id)
+            ? activity
+            : item
+        )
+      : [...(trip.activities || []), activity];
 
-    if (editingActivity) {
-      activities = activities.map((item) =>
-        String(item.id) === String(editingActivity.id) ? activity : item
-      );
-    } else {
-      activities = [...activities, activity];
-    }
-
-    const updatedTrip = { ...trip, activities };
-
-    const success = await saveTrip(updatedTrip);
+    const success = await saveTrip({ ...trip, activities });
 
     if (success) {
       setModalVisible(false);
       resetForm();
+      Alert.alert(
+        "Activity saved",
+        editingActivity
+          ? "Your activity has been updated."
+          : "Your activity has been added to the itinerary."
+      );
     }
   };
 
   const handleDeleteActivity = (activity) => {
+    if (saving || deleteLock.current) return;
+
     Alert.alert(
       "Delete activity",
       `Remove "${activity.title}" from your itinerary?`,
@@ -232,11 +271,24 @@ export default function TripDetailsScreen() {
           text: "Delete",
           style: "destructive",
           onPress: async () => {
-            const activities = (trip?.activities || []).filter(
-              (item) => String(item.id) !== String(activity.id)
-            );
+            if (deleteLock.current) return;
+            deleteLock.current = true;
+            setDeletingActivityId(activity.id);
 
-            await saveTrip({ ...trip, activities });
+            try {
+              const activities = (trip?.activities || []).filter(
+                (item) => String(item.id) !== String(activity.id)
+              );
+
+              const success = await saveTrip({ ...trip, activities });
+
+              if (success) {
+                Alert.alert("Activity deleted", "The activity was removed.");
+              }
+            } finally {
+              deleteLock.current = false;
+              setDeletingActivityId(null);
+            }
           },
         },
       ]
@@ -280,7 +332,11 @@ export default function TripDetailsScreen() {
       <StatusBar barStyle="dark-content" />
 
       <View style={styles.header}>
-        <TouchableOpacity style={styles.backButton} onPress={() => router.back()}>
+        <TouchableOpacity
+          style={styles.backButton}
+          onPress={() => router.back()}
+          disabled={saving}
+        >
           <Ionicons name="arrow-back" size={22} color={COLORS.primary} />
         </TouchableOpacity>
 
@@ -297,7 +353,6 @@ export default function TripDetailsScreen() {
           <View style={styles.tripBannerIcon}>
             <Ionicons name="airplane" size={25} color={COLORS.primary} />
           </View>
-
           <View style={{ flex: 1 }}>
             <Text style={styles.tripDestination}>{trip.destination}</Text>
             <Text style={styles.tripDateText}>
@@ -332,6 +387,7 @@ export default function TripDetailsScreen() {
                   key={dayKey}
                   style={[styles.dayCard, active && styles.activeDayCard]}
                   onPress={() => setSelectedDay(index)}
+                  disabled={saving}
                 >
                   <Text style={[styles.dayNumber, active && styles.activeText]}>
                     Day {index + 1}
@@ -342,7 +398,6 @@ export default function TripDetailsScreen() {
                   <Text style={[styles.dayDate, active && styles.activeText]}>
                     {formatShortDate(day)}
                   </Text>
-
                   <View
                     style={[
                       styles.dayActivityCount,
@@ -381,10 +436,10 @@ export default function TripDetailsScreen() {
                   {formatDate(selectedDate)}
                 </Text>
               </View>
-
               <TouchableOpacity
-                style={styles.addButton}
+                style={[styles.addButton, saving && styles.disabledButton]}
                 onPress={openAddModal}
+                disabled={saving}
               >
                 <Ionicons name="add" size={20} color="#FFFFFF" />
                 <Text style={styles.addButtonText}>Add activity</Text>
@@ -400,15 +455,14 @@ export default function TripDetailsScreen() {
                     color={COLORS.primary}
                   />
                 </View>
-
                 <Text style={styles.emptyTitle}>Nothing planned yet</Text>
                 <Text style={styles.emptySubtitle}>
                   Add activities to make this day memorable.
                 </Text>
-
                 <TouchableOpacity
                   style={styles.emptyAddButton}
                   onPress={openAddModal}
+                  disabled={saving}
                 >
                   <Ionicons name="add" size={19} color={COLORS.primary} />
                   <Text style={styles.emptyAddText}>Plan your day</Text>
@@ -424,7 +478,6 @@ export default function TripDetailsScreen() {
                         <View style={styles.timelineLine} />
                       )}
                     </View>
-
                     <View style={styles.activityCard}>
                       <View style={styles.activityTop}>
                         <View style={styles.activityTimeContainer}>
@@ -437,11 +490,11 @@ export default function TripDetailsScreen() {
                             {activity.time || "Time not set"}
                           </Text>
                         </View>
-
                         <View style={styles.activityActions}>
                           <TouchableOpacity
                             onPress={() => openEditModal(activity)}
                             style={styles.actionIcon}
+                            disabled={saving || !!deletingActivityId}
                           >
                             <Ionicons
                               name="create-outline"
@@ -449,24 +502,28 @@ export default function TripDetailsScreen() {
                               color={COLORS.primary}
                             />
                           </TouchableOpacity>
-
                           <TouchableOpacity
                             onPress={() => handleDeleteActivity(activity)}
                             style={styles.actionIcon}
+                            disabled={saving || !!deletingActivityId}
                           >
-                            <Ionicons
-                              name="trash-outline"
-                              size={19}
-                              color={COLORS.danger}
-                            />
+                            {String(deletingActivityId) ===
+                            String(activity.id) ? (
+                              <ActivityIndicator
+                                size="small"
+                                color={COLORS.danger}
+                              />
+                            ) : (
+                              <Ionicons
+                                name="trash-outline"
+                                size={19}
+                                color={COLORS.danger}
+                              />
+                            )}
                           </TouchableOpacity>
                         </View>
                       </View>
-
-                      <Text style={styles.activityTitle}>
-                        {activity.title}
-                      </Text>
-
+                      <Text style={styles.activityTitle}>{activity.title}</Text>
                       {!!activity.location && (
                         <View style={styles.activityDetail}>
                           <Ionicons
@@ -479,7 +536,6 @@ export default function TripDetailsScreen() {
                           </Text>
                         </View>
                       )}
-
                       {!!activity.notes && (
                         <Text style={styles.activityNotes}>
                           {activity.notes}
@@ -492,7 +548,6 @@ export default function TripDetailsScreen() {
             )}
           </View>
         )}
-
         <View style={styles.bottomSpace} />
       </ScrollView>
 
@@ -500,10 +555,7 @@ export default function TripDetailsScreen() {
         visible={modalVisible}
         transparent
         animationType="slide"
-        onRequestClose={() => {
-          setModalVisible(false);
-          resetForm();
-        }}
+        onRequestClose={closeModal}
       >
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
@@ -516,13 +568,10 @@ export default function TripDetailsScreen() {
                   {selectedDate ? formatDate(selectedDate) : ""}
                 </Text>
               </View>
-
               <TouchableOpacity
-                onPress={() => {
-                  setModalVisible(false);
-                  resetForm();
-                }}
+                onPress={closeModal}
                 style={styles.closeButton}
+                disabled={saving}
               >
                 <Ionicons name="close" size={23} color={COLORS.primary} />
               </TouchableOpacity>
@@ -536,6 +585,7 @@ export default function TripDetailsScreen() {
                 placeholderTextColor="#A0A8A0"
                 value={title}
                 onChangeText={setTitle}
+                editable={!saving}
               />
 
               <Text style={styles.inputLabel}>Location</Text>
@@ -545,6 +595,7 @@ export default function TripDetailsScreen() {
                 placeholderTextColor="#A0A8A0"
                 value={location}
                 onChangeText={setLocation}
+                editable={!saving}
               />
 
               <Text style={styles.inputLabel}>Time</Text>
@@ -554,6 +605,7 @@ export default function TripDetailsScreen() {
                 placeholderTextColor="#A0A8A0"
                 value={time}
                 onChangeText={setTime}
+                editable={!saving}
               />
 
               <Text style={styles.inputLabel}>Notes</Text>
@@ -564,16 +616,27 @@ export default function TripDetailsScreen() {
                 multiline
                 value={notes}
                 onChangeText={setNotes}
+                editable={!saving}
               />
 
               <TouchableOpacity
-                style={styles.saveButton}
+                style={[styles.saveButton, saving && styles.disabledButton]}
                 onPress={handleSaveActivity}
+                disabled={saving}
               >
-                <Ionicons name="checkmark" size={20} color="#FFFFFF" />
-                <Text style={styles.saveButtonText}>
-                  {editingActivity ? "Save changes" : "Add to itinerary"}
-                </Text>
+                {saving ? (
+                  <>
+                    <ActivityIndicator color="#FFFFFF" size="small" />
+                    <Text style={styles.saveButtonText}>Saving...</Text>
+                  </>
+                ) : (
+                  <>
+                    <Ionicons name="checkmark" size={20} color="#FFFFFF" />
+                    <Text style={styles.saveButtonText}>
+                      {editingActivity ? "Save changes" : "Add to itinerary"}
+                    </Text>
+                  </>
+                )}
               </TouchableOpacity>
             </ScrollView>
           </View>
@@ -584,10 +647,7 @@ export default function TripDetailsScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: COLORS.background,
-  },
+  container: { flex: 1, backgroundColor: COLORS.background },
   loadingContainer: {
     flex: 1,
     backgroundColor: COLORS.background,
@@ -595,11 +655,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     padding: 25,
   },
-  loadingText: {
-    color: COLORS.muted,
-    marginTop: 12,
-    fontSize: 14,
-  },
+  loadingText: { color: COLORS.muted, marginTop: 12, fontSize: 14 },
   header: {
     flexDirection: "row",
     alignItems: "center",
@@ -616,19 +672,9 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     marginRight: 14,
   },
-  headerTextContainer: {
-    flex: 1,
-  },
-  headerTitle: {
-    fontSize: 22,
-    fontWeight: "800",
-    color: COLORS.text,
-  },
-  headerSubtitle: {
-    fontSize: 13,
-    color: COLORS.muted,
-    marginTop: 3,
-  },
+  headerTextContainer: { flex: 1 },
+  headerTitle: { fontSize: 22, fontWeight: "800", color: COLORS.text },
+  headerSubtitle: { fontSize: 13, color: COLORS.muted, marginTop: 3 },
   tripBanner: {
     flexDirection: "row",
     alignItems: "center",
@@ -646,16 +692,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
-  tripDestination: {
-    fontSize: 18,
-    fontWeight: "800",
-    color: COLORS.primary,
-  },
-  tripDateText: {
-    fontSize: 12,
-    color: COLORS.primary,
-    marginTop: 5,
-  },
+  tripDestination: { fontSize: 18, fontWeight: "800", color: COLORS.primary },
+  tripDateText: { fontSize: 12, color: COLORS.primary, marginTop: 5 },
   sectionHeader: {
     flexDirection: "row",
     alignItems: "center",
@@ -664,20 +702,9 @@ const styles = StyleSheet.create({
     marginHorizontal: 20,
     marginBottom: 13,
   },
-  sectionTitle: {
-    fontSize: 17,
-    fontWeight: "800",
-    color: COLORS.text,
-  },
-  dayCount: {
-    fontSize: 12,
-    color: COLORS.muted,
-  },
-  daysContainer: {
-    paddingHorizontal: 20,
-    paddingBottom: 4,
-    gap: 10,
-  },
+  sectionTitle: { fontSize: 17, fontWeight: "800", color: COLORS.text },
+  dayCount: { fontSize: 12, color: COLORS.muted },
+  daysContainer: { paddingHorizontal: 20, paddingBottom: 4, gap: 10 },
   dayCard: {
     width: 92,
     borderRadius: 18,
@@ -688,29 +715,11 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.border,
   },
-  activeDayCard: {
-    backgroundColor: COLORS.primary,
-    borderColor: COLORS.primary,
-  },
-  dayNumber: {
-    color: COLORS.muted,
-    fontSize: 12,
-    fontWeight: "700",
-  },
-  dayWeek: {
-    color: COLORS.text,
-    fontSize: 17,
-    fontWeight: "800",
-    marginTop: 8,
-  },
-  dayDate: {
-    color: COLORS.muted,
-    fontSize: 12,
-    marginTop: 3,
-  },
-  activeText: {
-    color: "#FFFFFF",
-  },
+  activeDayCard: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+  dayNumber: { color: COLORS.muted, fontSize: 12, fontWeight: "700" },
+  dayWeek: { color: COLORS.text, fontSize: 17, fontWeight: "800", marginTop: 8 },
+  dayDate: { color: COLORS.muted, fontSize: 12, marginTop: 3 },
+  activeText: { color: "#FFFFFF" },
   dayActivityCount: {
     marginTop: 10,
     backgroundColor: COLORS.primaryLight,
@@ -721,40 +730,19 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingHorizontal: 6,
   },
-  activeDayActivityCount: {
-    backgroundColor: "rgba(255,255,255,0.2)",
-  },
-  dayActivityCountText: {
-    color: COLORS.primary,
-    fontSize: 11,
-    fontWeight: "700",
-  },
-  emptyDays: {
-    paddingHorizontal: 20,
-  },
-  emptyDaysText: {
-    color: COLORS.muted,
-  },
-  timelineSection: {
-    marginHorizontal: 20,
-    marginTop: 27,
-  },
+  activeDayActivityCount: { backgroundColor: "rgba(255,255,255,0.2)" },
+  dayActivityCountText: { color: COLORS.primary, fontSize: 11, fontWeight: "700" },
+  emptyDays: { paddingHorizontal: 20 },
+  emptyDaysText: { color: COLORS.muted },
+  timelineSection: { marginHorizontal: 20, marginTop: 27 },
   timelineHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     marginBottom: 20,
   },
-  timelineHeading: {
-    fontSize: 21,
-    fontWeight: "800",
-    color: COLORS.text,
-  },
-  timelineDate: {
-    color: COLORS.muted,
-    fontSize: 13,
-    marginTop: 5,
-  },
+  timelineHeading: { fontSize: 21, fontWeight: "800", color: COLORS.text },
+  timelineDate: { color: COLORS.muted, fontSize: 13, marginTop: 5 },
   addButton: {
     flexDirection: "row",
     alignItems: "center",
@@ -764,11 +752,7 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     gap: 5,
   },
-  addButtonText: {
-    color: "#FFFFFF",
-    fontSize: 12,
-    fontWeight: "700",
-  },
+  addButtonText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
   emptyActivities: {
     backgroundColor: COLORS.card,
     borderRadius: 22,
@@ -785,12 +769,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  emptyTitle: {
-    fontSize: 18,
-    fontWeight: "800",
-    color: COLORS.text,
-    marginTop: 16,
-  },
+  emptyTitle: { fontSize: 18, fontWeight: "800", color: COLORS.text, marginTop: 16 },
   emptySubtitle: {
     fontSize: 13,
     color: COLORS.muted,
@@ -808,22 +787,10 @@ const styles = StyleSheet.create({
     marginTop: 18,
     gap: 6,
   },
-  emptyAddText: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: COLORS.primary,
-  },
-  timeline: {
-    marginTop: 4,
-  },
-  activityRow: {
-    flexDirection: "row",
-    alignItems: "stretch",
-  },
-  timelineRail: {
-    width: 26,
-    alignItems: "center",
-  },
+  emptyAddText: { fontSize: 13, fontWeight: "700", color: COLORS.primary },
+  timeline: { marginTop: 4 },
+  activityRow: { flexDirection: "row", alignItems: "stretch" },
+  timelineRail: { width: 26, alignItems: "center" },
   timelineDot: {
     height: 12,
     width: 12,
@@ -832,12 +799,7 @@ const styles = StyleSheet.create({
     marginTop: 20,
     zIndex: 1,
   },
-  timelineLine: {
-    width: 2,
-    flex: 1,
-    backgroundColor: COLORS.border,
-    marginTop: 4,
-  },
+  timelineLine: { width: 2, flex: 1, backgroundColor: COLORS.border, marginTop: 4 },
   activityCard: {
     flex: 1,
     backgroundColor: COLORS.card,
@@ -852,20 +814,9 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
   },
-  activityTimeContainer: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  activityTime: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: COLORS.primary,
-  },
-  activityActions: {
-    flexDirection: "row",
-    gap: 6,
-  },
+  activityTimeContainer: { flexDirection: "row", alignItems: "center", gap: 6 },
+  activityTime: { fontSize: 12, fontWeight: "700", color: COLORS.primary },
+  activityActions: { flexDirection: "row", gap: 6 },
   actionIcon: {
     width: 33,
     height: 33,
@@ -874,23 +825,9 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
-  activityTitle: {
-    fontSize: 16,
-    fontWeight: "800",
-    color: COLORS.text,
-    marginTop: 12,
-  },
-  activityDetail: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    marginTop: 10,
-  },
-  activityLocation: {
-    fontSize: 13,
-    color: COLORS.muted,
-    flex: 1,
-  },
+  activityTitle: { fontSize: 16, fontWeight: "800", color: COLORS.text, marginTop: 12 },
+  activityDetail: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 10 },
+  activityLocation: { fontSize: 13, color: COLORS.muted, flex: 1 },
   activityNotes: {
     fontSize: 13,
     color: COLORS.muted,
@@ -900,14 +837,8 @@ const styles = StyleSheet.create({
     padding: 12,
     borderRadius: 12,
   },
-  bottomSpace: {
-    height: 40,
-  },
-  modalOverlay: {
-    flex: 1,
-    justifyContent: "flex-end",
-    backgroundColor: "rgba(0,0,0,0.35)",
-  },
+  bottomSpace: { height: 40 },
+  modalOverlay: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.35)" },
   modalContent: {
     backgroundColor: COLORS.background,
     borderTopLeftRadius: 28,
@@ -922,16 +853,8 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     marginBottom: 24,
   },
-  modalTitle: {
-    fontSize: 22,
-    fontWeight: "800",
-    color: COLORS.text,
-  },
-  modalSubtitle: {
-    fontSize: 13,
-    color: COLORS.muted,
-    marginTop: 5,
-  },
+  modalTitle: { fontSize: 22, fontWeight: "800", color: COLORS.text },
+  modalSubtitle: { fontSize: 13, color: COLORS.muted, marginTop: 5 },
   closeButton: {
     width: 40,
     height: 40,
@@ -940,13 +863,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
-  inputLabel: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: COLORS.text,
-    marginBottom: 8,
-    marginTop: 13,
-  },
+  inputLabel: { fontSize: 13, fontWeight: "700", color: COLORS.text, marginBottom: 8, marginTop: 13 },
   input: {
     backgroundColor: COLORS.card,
     borderRadius: 14,
@@ -957,10 +874,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: COLORS.text,
   },
-  notesInput: {
-    minHeight: 100,
-    textAlignVertical: "top",
-  },
+  notesInput: { minHeight: 100, textAlignVertical: "top" },
   saveButton: {
     flexDirection: "row",
     justifyContent: "center",
@@ -971,11 +885,7 @@ const styles = StyleSheet.create({
     marginTop: 25,
     gap: 8,
   },
-  saveButtonText: {
-    color: "#FFFFFF",
-    fontSize: 15,
-    fontWeight: "800",
-  },
+  saveButtonText: { color: "#FFFFFF", fontSize: 15, fontWeight: "800" },
   primaryButton: {
     backgroundColor: COLORS.primary,
     borderRadius: 14,
@@ -983,8 +893,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 22,
     marginTop: 20,
   },
-  primaryButtonText: {
-    color: "#FFFFFF",
-    fontWeight: "700",
-  },
+  primaryButtonText: { color: "#FFFFFF", fontWeight: "700" },
+  disabledButton: { opacity: 0.6 },
 });
